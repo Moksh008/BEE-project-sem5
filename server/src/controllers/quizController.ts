@@ -17,26 +17,13 @@ import { seedQuestions } from '../data/questionBank.js';
 export async function getQuestions(req: Request, res: Response): Promise<void> {
   try {
     // 1. Extract and normalize HTTP GET query parameters
-    const category = ((req.query.category as string) || 'bee').toLowerCase();
-    const difficulty = ((req.query.difficulty as string) || 'medium').toLowerCase();
-    const count = parseInt((req.query.count as string) || '10', 10);
+    const rawCategory = ((req.query.category as string) || 'dsa').toLowerCase().trim();
+    const category = rawCategory === 'cs' ? 'dsa' : rawCategory;
+    const difficulty = ((req.query.difficulty as string) || 'medium').toLowerCase().trim();
+    const parsedCount = parseInt((req.query.count as string) || '10', 10);
+    const count = Math.min(Math.max(Number.isFinite(parsedCount) ? parsedCount : 10, 1), 20);
 
-    // 2. Attempt MongoDB Atlas Query — a random sample keeps every attempt different,
-    // and the result is de-duplicated so the same quiz never repeats a question.
-    let questions: any[] = [];
-    try {
-      questions = await Question.aggregate([
-        { $match: { category, difficulty } },
-        { $sample: { size: count } },
-      ]);
-    } catch {
-      try {
-        questions = await Question.find({ category, difficulty } as any).limit(count).lean();
-      } catch {
-        questions = [];
-      }
-    }
-
+    // 2. Attempt MongoDB Atlas Query — exact difficulty first, then same-category fallback
     const uniqueByText = (list: any[]) => {
       const seen = new Set<string>();
       return list.filter((q: any) => {
@@ -46,6 +33,27 @@ export async function getQuestions(req: Request, res: Response): Promise<void> {
         return true;
       });
     };
+
+    let questions: any[] = [];
+    try {
+      questions = await Question.aggregate([
+        { $match: { category, difficulty } },
+        { $sample: { size: count } },
+      ]);
+      if (questions.length < count) {
+        const otherDifficulty = await Question.aggregate([
+          { $match: { category, difficulty: { $ne: difficulty } } },
+          { $sample: { size: count - questions.length } },
+        ]);
+        questions = uniqueByText([...questions, ...otherDifficulty]);
+      }
+    } catch {
+      try {
+        questions = await Question.find({ category, difficulty } as any).limit(count).lean();
+      } catch {
+        questions = [];
+      }
+    }
 
     questions = uniqueByText(questions);
 
@@ -121,9 +129,10 @@ export async function submitQuiz(req: AuthenticatedRequest, res: Response): Prom
     // 1. Destructure quiz performance fields from HTTP POST body
     const { username, category, difficulty, score, totalQuestions, timeSpentSeconds } = req.body;
 
-    const safeUsername = username || req.user?.name || 'Player Scholar';
-    const safeScore = Number(score) || 0;
-    const safeTotal = Number(totalQuestions) || 10;
+    const safeUsername = String(username || req.user?.name || 'Player Scholar').trim().slice(0, 40) || 'Player Scholar';
+    const safeTotal = Math.max(1, Number(totalQuestions) || 10);
+    const safeScore = Math.max(0, Math.min(safeTotal, Number(score) || 0));
+    const safeTimeSpent = Math.max(0, Number(timeSpentSeconds) || 0);
     const percentage = Math.round((safeScore / safeTotal) * 100);
 
     let scoreDoc;
@@ -137,15 +146,34 @@ export async function submitQuiz(req: AuthenticatedRequest, res: Response): Prom
         score: safeScore,
         totalQuestions: safeTotal,
         percentage,
-        timeSpentSeconds: Number(timeSpentSeconds) || 60,
+        timeSpentSeconds: safeTimeSpent,
       });
 
-      if (req.user?.uid) {
+      if (req.user?.uid && req.user.uid !== 'guest-player-uid') {
+        const [agg] = await Score.aggregate([
+          { $match: { userUid: req.user.uid } },
+          {
+            $group: {
+              _id: null,
+              quizzesTaken: { $sum: 1 },
+              totalScore: { $sum: '$score' },
+              averagePercentage: { $avg: '$percentage' },
+            },
+          },
+        ]);
+
         await User.findOneAndUpdate(
           { firebaseUid: req.user.uid },
           {
-            $inc: { quizzesTaken: 1, totalScore: safeScore },
-          }
+            $set: {
+              email: req.user.email || `${req.user.uid}@bee-pro.edu`,
+              displayName: req.user.name || safeUsername,
+              quizzesTaken: agg?.quizzesTaken ?? 1,
+              totalScore: agg?.totalScore ?? safeScore,
+              averagePercentage: Math.round(agg?.averagePercentage ?? percentage),
+            },
+          },
+          { upsert: true }
         );
       }
     } catch {
@@ -166,8 +194,15 @@ export async function submitQuiz(req: AuthenticatedRequest, res: Response): Prom
         score: safeScore,
         totalQuestions: safeTotal,
         percentage,
-        timeSpentSeconds: timeSpentSeconds || 60,
-        grade: percentage >= 80 ? 'Master Scholar (A+)' : percentage >= 50 ? 'Passed (B)' : 'Needs Practice (C)',
+        timeSpentSeconds: safeTimeSpent,
+        grade:
+          percentage >= 90
+            ? 'Master Scholar (A+)'
+            : percentage >= 75
+              ? 'Proficient (A)'
+              : percentage >= 50
+                ? 'Passing (C)'
+                : 'Needs Review (D)',
       },
     });
   } catch (error) {

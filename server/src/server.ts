@@ -7,19 +7,13 @@ import cors from 'cors';
 import { connectDB } from './config/db.js';
 import { seedQuestionBank } from './config/seed.js';
 import { initFirebase } from './config/firebase.js';
+import { getActiveEmailProvider, isEmailConfigured } from './services/emailService.js';
 import authRoutes from './routes/authRoutes.js';
+import adminRoutes from './routes/adminRoutes.js';
 import quizRoutes from './routes/quizRoutes.js';
 import leaderboardRoutes from './routes/leaderboardRoutes.js';
 import aiRoutes from './routes/aiRoutes.js';
 
-/**
- * Express Server Application Entry Point.
- * Concepts Used:
- * - Node.js ES Modules & Express.js Framework
- * - Middleware Architecture (`cors`, `express.json`)
- * - Modular REST API Route Registration
- * - Environment Variable Configuration (`process.env.PORT`)
- */
 const app = express();
 const PORT = process.env.PORT || 5000;
 
@@ -31,31 +25,45 @@ connectDB().then((connected: boolean) => {
   }
 });
 
-// Middlewares: Enable Cross-Origin Resource Sharing (CORS) & JSON Body Parser
-app.use(cors());
+// Configure CORS for both local development and deployed frontend origins
+const allowedOrigins = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map((o) => o.trim())
+  .filter(Boolean);
+
+app.use(
+  cors({
+    origin: allowedOrigins.length > 0 ? allowedOrigins : true,
+    credentials: true,
+  })
+);
 app.use(express.json({ limit: '10mb' }));
 
 // Register Modular REST API Routes
 app.use('/api/auth', authRoutes);
+app.use('/api/admin', adminRoutes);
 app.use('/api/quizzes', quizRoutes);
 app.use('/api/leaderboard', leaderboardRoutes);
 app.use('/api/ai', aiRoutes);
 
-/**
- * Health Check API Endpoint.
- * Concept: GET HTTP endpoint returning JSON server status metadata.
- * @route GET /api/health
- */
 app.get('/api/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     service: 'bee-pro-backend',
     timestamp: new Date().toISOString(),
-    features: ['mongodb-atlas', 'firebase-auth', 'quiz-engine', 'leaderboard', 'groq-llama-ai-generator'],
+    emailConfigured: isEmailConfigured(),
+    emailProvider: getActiveEmailProvider(),
+    features: [
+      'mongodb-atlas',
+      'jwt-email-otp-auth',
+      'admin-user-management',
+      'quiz-engine',
+      'leaderboard',
+      'groq-ai-generator',
+    ],
   });
 });
 
-// Start Express HTTP Server listening on designated port
 app.listen(PORT, () => {
-  console.log(`🚀 QuizMaster Backend running on http://localhost:${PORT}`);
+  console.log(`🚀 QuizMaster Backend running on port ${PORT}`);
 });

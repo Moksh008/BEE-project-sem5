@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 
 
 import { Link, useNavigate } from 'react-router-dom';
@@ -23,9 +23,12 @@ import {
   Zap,
   BarChart2,
   Upload,
-  Cpu
+  Cpu,
+  Database,
+  Network
 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { apiUrl } from '../../lib/api';
 import {
   GlobalStyles,
   ChartPatterns,
@@ -35,33 +38,60 @@ import {
 
 /** Category domain options for standard quiz setup */
 const categoryOptions = [
-  { id: 'bee', label: 'Basic Electrical Engineering (BEE)', icon: Zap, color: 'bg-amber-200' },
-  { id: 'cs', label: 'Computer Science Core', icon: Brain, color: 'bg-blue-200' },
-  { id: 'web', label: 'Web Technologies & Frontend', icon: BookOpen, color: 'bg-pink-200' },
-  { id: 'general', label: 'General Knowledge & Science', icon: HelpCircle, color: 'bg-green-200' },
+  {
+    id: 'dsa',
+    label: 'Data Structures & Algorithms',
+    topics: 'Arrays, Trees, Graphs, Sorting, DP & Complexity',
+    icon: Brain,
+    color: 'bg-blue-200',
+  },
+  {
+    id: 'dbms',
+    label: 'Database Management (DBMS)',
+    topics: 'SQL, Normalization (1NF–BCNF), ACID & B+ Trees',
+    icon: Database,
+    color: 'bg-emerald-200',
+  },
+  {
+    id: 'os_cn',
+    label: 'OS & Computer Networks',
+    topics: 'CPU Scheduling, Deadlocks, Virtual Memory, TCP/IP & DNS',
+    icon: Network,
+    color: 'bg-amber-200',
+  },
+  {
+    id: 'web',
+    label: 'Web & Backend Engineering',
+    topics: 'React, Node.js/Express, REST APIs, JWT & Event Loop',
+    icon: BookOpen,
+    color: 'bg-pink-200',
+  },
+  {
+    id: 'aiml',
+    label: 'AI & Machine Learning',
+    topics: 'Supervised/Unsupervised ML, Bias-Variance & Transformers',
+    icon: Cpu,
+    color: 'bg-purple-200',
+  },
+  {
+    id: 'bee',
+    label: 'Basic Electrical Engineering (BEE)',
+    topics: 'KCL/KVL, AC Phasors, Transformers, RLC & 3-Phase',
+    icon: Zap,
+    color: 'bg-yellow-200',
+  },
 ];
 
 /** Every domain the user is allowed to type as a custom subject. */
-export type CustomDomain = 'bee' | 'cs' | 'web' | 'general' | (string & { _custom: true });
+export type CustomDomain = 'dsa' | 'dbms' | 'os_cn' | 'web' | 'aiml' | 'bee' | (string & { _custom: true });
 
 /** Whitelist of known domains so custom topics can still request a real engine. */
-export const KNOWN_DOMAINS: CustomDomain[] = ['bee', 'cs', 'web', 'general'];
+export const KNOWN_DOMAINS: CustomDomain[] = ['dsa', 'dbms', 'os_cn', 'web', 'aiml', 'bee'];
 
 /** Whether this custom string maps to a real built-in engine. */
 export function isKnownDomain(domain: string): domain is CustomDomain {
   return KNOWN_DOMAINS.includes(domain as CustomDomain);
 }
-
-/** OpenTDB Category ID Mapping Table */
-const categoryMap: Record<string, number> = {
-  general: 9,
-  science: 17,
-  technology: 30,
-  sports: 21,
-  history: 23,
-  geography: 22,
-  entertainment: 11,
-};
 
 /** LocalStorage Key for persistable leaderboard data */
 const leaderboardKey = 'quiz-master-leaderboard';
@@ -239,7 +269,7 @@ async function fetchQuestions(category: string, difficulty: string, amount: numb
   const bucket = isKnownDomain(category) ? (category as CustomDomain) : `topic/${category.toLowerCase()}`;
 
   try {
-    const res = await fetch(`/api/quizzes/questions?category=${encodeURIComponent(bucket)}&difficulty=${difficulty}&count=${amount}`);
+    const res = await fetch(apiUrl(`/api/quizzes/questions?category=${encodeURIComponent(bucket)}&difficulty=${difficulty}&count=${amount}`));
     if (res.ok) {
       const data = await res.json();
       if (Array.isArray(data.questions) && data.questions.length > 0) {
@@ -254,22 +284,6 @@ async function fetchQuestions(category: string, difficulty: string, amount: numb
     return dedupeQuestions(seedBEEQuestions.slice(0, amount));
   }
 
-  // OpenTDB Fallback for General Knowledge/Science/Tech
-  const categoryId = categoryMap[category] ?? 9;
-  const url = `https://opentdb.com/api.php?amount=${amount}&category=${categoryId}&difficulty=${difficulty}&type=multiple`;
-
-  try {
-    const response = await fetch(url);
-    if (response.ok) {
-      const data = (await response.json()) as { results?: RawQuestion[] };
-      if (data.results && data.results.length > 0) {
-        return dedupeQuestions(toQuestions(data.results)).slice(0, amount);
-      }
-    }
-  } catch {
-    // fallback
-  }
-
   return [];
 }
 
@@ -282,7 +296,7 @@ async function fetchTopicQuestions(topic: string, difficulty: string, amount: nu
   const timeoutId = setTimeout(() => controller.abort(), 30000);
 
   try {
-    const res = await fetch('/api/ai/generate-quiz', {
+    const res = await fetch(apiUrl('/api/ai/generate-quiz'), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ topic, difficulty, count: amount, topicOnly: true }),
@@ -303,18 +317,45 @@ async function fetchTopicQuestions(topic: string, difficulty: string, amount: nu
   }
 }
 
+/** Plays a short subtle tone using Web Audio API when timer warnings are enabled. */
+function playTimerTick(): void {
+  try {
+    const rawSettings = localStorage.getItem('quiz-master-settings');
+    if (rawSettings) {
+      const parsed = JSON.parse(rawSettings);
+      if (parsed.soundWarnings === false) return;
+    }
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.value = 660;
+    gain.gain.setValueAtTime(0.04, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.08);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.09);
+    setTimeout(() => { void ctx.close(); }, 150);
+  } catch {
+    // Audio playback may be blocked prior to user interaction or unsupported
+  }
+}
+
 /**
  * Primary React Page Component: Manages Quiz Arena, Timers, Palette Navigation, AI Note Generator & Scoring.
  * Concept: React Hooks (`useState`, `useEffect`, `useMemo`), Event Handling & State Machine.
  */
 export default function QuizPageContent(): React.ReactElement {
-  const { user } = useAuth();
+  const { user, getAuthHeaders } = useAuth();
   const navigate = useNavigate();
 
   // State Declarations for Form & Quiz Setup
   const [quizMode, setQuizMode] = useState<'standard' | 'ai'>('standard');
   const [playerName, setPlayerName] = useState(user?.username || 'Scholar');
-  const [category, setCategory] = useState('bee');
+  const [category, setCategory] = useState('dsa');
   const [customTopic, setCustomTopic] = useState('');
   const [activeTopic, setActiveTopic] = useState('');
   const [difficulty, setDifficulty] = useState('medium');
@@ -323,6 +364,7 @@ export default function QuizPageContent(): React.ReactElement {
   // State for AI Generator
   const [notesText, setNotesText] = useState('');
   const [aiTopic, setAiTopic] = useState('');
+  const [materialMode, setMaterialMode] = useState<'auto' | 'syllabus' | 'notes'>('auto');
   const [aiError, setAiError] = useState('');
 
   // State for Active Quiz Gameplay
@@ -338,9 +380,26 @@ export default function QuizPageContent(): React.ReactElement {
   const [startError, setStartError] = useState('');
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
 
-  // Effect Hook: Initialize leaderboard from localStorage on initial render
+  // Effect Hook: Initialize leaderboard from localStorage and sync with backend leaderboard
   useEffect(() => {
     setLeaderboard(getStoredLeaderboard());
+
+    fetch(apiUrl('/api/leaderboard?limit=10'))
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (data && Array.isArray(data.leaderboard) && data.leaderboard.length > 0) {
+          const remoteEntries: LeaderboardEntry[] = data.leaderboard.map((item: any) => ({
+            name: item.username || 'Scholar',
+            score: Number(item.score) || 0,
+            total: Number(item.totalQuestions) || 10,
+            percentage: Number(item.percentage) || 0,
+            category: item.category || 'General',
+            date: item.createdAt ? new Date(item.createdAt).toLocaleDateString() : undefined,
+          }));
+          setLeaderboard((prev) => (prev.length > 0 ? prev : remoteEntries));
+        }
+      })
+      .catch(() => {});
   }, []);
 
   // Effect Hook: Countdown Timer Loop running every 1000ms while quiz is active
@@ -348,7 +407,7 @@ export default function QuizPageContent(): React.ReactElement {
     if (!isQuizActive) return undefined;
 
     const timerId = setInterval(() => {
-      setTimeLeft((previous) => previous - 1);
+      setTimeLeft((previous) => Math.max(0, previous - 1));
     }, 1000);
 
     return () => clearInterval(timerId); // Cleanup interval on unmount or pause
@@ -370,8 +429,8 @@ export default function QuizPageContent(): React.ReactElement {
     const score = questions.reduce((count, question, index) => {
       return count + (selectedAnswers[index] === question.correctAnswer ? 1 : 0);
     }, 0);
-    const percentage = Math.round((score / total) * 100);
-    const timeSpent = initialTime - timeLeft;
+    const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
+    const timeSpent = Math.max(0, initialTime - Math.max(0, timeLeft));
 
     let grade = 'Scholar (B)';
     if (percentage >= 90) grade = 'Master Scholar (A+)';
@@ -410,6 +469,7 @@ export default function QuizPageContent(): React.ReactElement {
    */
   async function handleStartQuiz(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isLoading) return;
     setIsLoading(true);
 
     const safeAmount = Math.min(Math.max(Number(questionCount) || 5, 3), 20);
@@ -418,7 +478,8 @@ export default function QuizPageContent(): React.ReactElement {
     // A typed topic always wins over the preset cards, so the quiz follows what the player asked for.
     const ownTopic = customTopic.trim();
     const activeCategory = ownTopic || category;
-    const topicLabel = ownTopic || categoryOptions.find((c) => c.id === category)?.label || category;
+    const selectedPreset = categoryOptions.find((c) => c.id === category);
+    const topicLabel = ownTopic || (selectedPreset ? `${selectedPreset.label} (${selectedPreset.topics})` : category);
 
     setStartError('');
 
@@ -426,8 +487,10 @@ export default function QuizPageContent(): React.ReactElement {
       // 1. Curated / previously generated questions that belong to this exact topic bucket.
       const curated = await fetchQuestions(activeCategory, difficulty, safeAmount);
 
-      // 2. Top up with freshly generated questions written strictly for this topic.
-      const generated = await fetchTopicQuestions(topicLabel, difficulty, safeAmount);
+      // 2. Only request AI-generated questions when the bank/curated pool lacks enough items.
+      const missingCount = Math.max(0, safeAmount - curated.length);
+      const generated =
+        missingCount > 0 ? await fetchTopicQuestions(topicLabel, difficulty, missingCount) : [];
 
       const merged = dedupeQuestions([...curated, ...generated]);
       const onTopic = merged.length > 0 ? merged : activeCategory === 'bee' ? seedBEEQuestions : [];
@@ -464,6 +527,7 @@ export default function QuizPageContent(): React.ReactElement {
    */
   async function handleGenerateAiQuiz(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (isLoading) return;
     if (!notesText.trim()) {
       setAiError('Paste your syllabus or lecture notes first.');
       return;
@@ -477,14 +541,15 @@ export default function QuizPageContent(): React.ReactElement {
     const timeoutId = setTimeout(() => controller.abort(), 60000);
 
     try {
-      const response = await fetch('/api/ai/generate-quiz', {
+      const response = await fetch(apiUrl('/api/ai/generate-quiz'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           notesText: notesText.trim(),
           topic: aiTopic.trim() || 'Academic Notes',
           count: safeAmount,
-          difficulty
+          difficulty,
+          materialMode,
         }),
         signal: controller.signal
       });
@@ -548,14 +613,16 @@ export default function QuizPageContent(): React.ReactElement {
    * Handler Function: Finishes active quiz, computes final score, saves leaderboard to localStorage & syncs backend.
    * Concept: Array sorting (`.sort`), Array slicing (`.slice`), LocalStorage Persistence & Express POST API call.
    */
-  function finishQuiz() {
+  const finishQuiz = useCallback(() => {
     if (!isQuizActive) return;
 
     const total = questions.length;
     const score = questions.reduce((count, question, index) => {
       return count + (selectedAnswers[index] === question.correctAnswer ? 1 : 0);
     }, 0);
-    const percentage = Math.round((score / total) * 100);
+    const percentage = total > 0 ? Math.round((score / total) * 100) : 0;
+    const clampedTimeLeft = Math.max(0, timeLeft);
+    const timeSpentSeconds = Math.max(0, initialTime - clampedTimeLeft);
 
     const newEntry: LeaderboardEntry = {
       name: playerName,
@@ -579,30 +646,64 @@ export default function QuizPageContent(): React.ReactElement {
     saveLeaderboard(updatedEntries);
     setLeaderboard(updatedEntries);
     setIsQuizActive(false);
+    window.dispatchEvent(new Event('quiz-stats-updated'));
 
-    // Sync score with backend if available
-    try {
-      fetch('/api/quizzes/submit', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: user?.idToken ? `Bearer ${user.idToken}` : ''
-        },
-        body: JSON.stringify({
-          username: playerName,
-          category: quizMode === 'ai'
-            ? `AI: ${aiTopic.trim() || 'Academic Notes'}`
-            : customTopic.trim() || category,
-          difficulty,
-          score,
-          totalQuestions: total,
-          timeSpentSeconds: initialTime - timeLeft
-        })
-      }).catch(() => {});
-    } catch {
-      // safe fallback
+    // Sync score with backend using a fresh Firebase token (or guest handle header)
+    void (async () => {
+      try {
+        const authHeaders = await getAuthHeaders();
+        await fetch(apiUrl('/api/quizzes/submit'), {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...authHeaders,
+          },
+          body: JSON.stringify({
+            username: playerName,
+            category: quizMode === 'ai'
+              ? `AI: ${aiTopic.trim() || 'Academic Notes'}`
+              : customTopic.trim() || category,
+            difficulty,
+            score,
+            totalQuestions: total,
+            timeSpentSeconds,
+          }),
+        });
+        window.dispatchEvent(new Event('quiz-stats-updated'));
+      } catch {
+        // safe fallback
+      }
+    })();
+  }, [
+    isQuizActive,
+    questions,
+    selectedAnswers,
+    timeLeft,
+    initialTime,
+    playerName,
+    quizMode,
+    aiTopic,
+    customTopic,
+    category,
+    leaderboard,
+    getAuthHeaders,
+    difficulty,
+  ]);
+
+  const finishQuizRef = useRef(finishQuiz);
+  finishQuizRef.current = finishQuiz;
+
+  // Auto-submit guard when countdown reaches 0, and optional low-time audio warning
+  useEffect(() => {
+    if (!isQuizActive) return;
+    if (timeLeft <= 0) {
+      finishQuizRef.current();
+      return;
     }
-  }
+    if (timeLeft <= 10) {
+      playTimerTick();
+    }
+  }, [isQuizActive, timeLeft]);
 
   return (
     <div className="min-h-screen bg-[#fdfbf7] flex flex-col selection:bg-yellow-300 selection:text-black">
@@ -691,7 +792,7 @@ export default function QuizPageContent(): React.ReactElement {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                         {categoryOptions.map((cat) => {
                           const IconComp = cat.icon;
-                          const isSelected = category === cat.id;
+                          const isSelected = !customTopic.trim() && category === cat.id;
                           return (
                             <div
                               key={cat.id}
@@ -699,14 +800,19 @@ export default function QuizPageContent(): React.ReactElement {
                                 setCategory(cat.id);
                                 setCustomTopic('');
                               }}
-                              className={`cursor-pointer p-4 border-[3px] border-black font-bold shape-wobble-sm transition-all flex items-center gap-3 shadow-[2px_2px_0px_#000] ${
+                              className={`cursor-pointer p-4 border-[3px] border-black font-bold shape-wobble-sm transition-all flex items-start gap-3 shadow-[2px_2px_0px_#000] ${
                                 isSelected ? 'bg-amber-300 ring-2 ring-black scale-[1.02]' : 'bg-white hover:bg-zinc-50'
                               }`}
                             >
-                              <div className={`p-2 border-[2px] border-black rounded-lg ${cat.color}`}>
+                              <div className={`p-2 border-[2px] border-black rounded-lg shrink-0 ${cat.color}`}>
                                 <IconComp className="w-5 h-5 text-black" />
                               </div>
-                              <span className="text-sm font-black">{cat.label}</span>
+                              <div className="min-w-0">
+                                <div className="text-sm font-black leading-tight">{cat.label}</div>
+                                <div className="font-sketch text-xs text-black/70 mt-1 leading-snug">
+                                  {cat.topics}
+                                </div>
+                              </div>
                             </div>
                           );
                         })}
@@ -772,6 +878,7 @@ export default function QuizPageContent(): React.ReactElement {
                         type="submit"
                         variant="primary"
                         icon={Play}
+                        disabled={isLoading}
                         className="text-lg py-3 px-8"
                       >
                         {isLoading ? 'Loading Questions...' : 'Start Quiz Now'}
@@ -788,23 +895,47 @@ export default function QuizPageContent(): React.ReactElement {
                     <div className="p-4 bg-purple-200 border-[2px] border-black shape-wobble-sm flex items-center gap-3">
                       <Cpu className="w-8 h-8 text-purple-900 shrink-0" />
                       <div>
-                        <h3 className="font-black text-base">Groq Cloud AI Generator</h3>
+                        <h3 className="font-black text-base">Groq Cloud AI Exam Generator</h3>
                         <p className="font-sketch text-sm text-purple-950">
-                          Paste your lecture notes, syllabus, or course textbook text below. The AI reads it and builds the questions only from that material.
+                          Paste your course syllabus or lecture notes below. The AI extracts the actual topics & concepts and writes realistic exam MCQs—never word-order trivia.
                         </p>
                       </div>
                     </div>
 
                     <div>
                       <label className="block font-black text-sm uppercase tracking-wider mb-2">
-                        Course Topic / Module Title
+                        Input Format
+                      </label>
+                      <div className="grid grid-cols-3 gap-2">
+                        {[
+                          { id: 'auto' as const, label: 'Auto-Detect' },
+                          { id: 'syllabus' as const, label: 'Course Syllabus' },
+                          { id: 'notes' as const, label: 'Lecture Notes' },
+                        ].map((opt) => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setMaterialMode(opt.id)}
+                            className={`px-3 py-2 border-[2.5px] border-black font-black text-xs sm:text-sm shape-wobble-sm shadow-[2px_2px_0px_#000] transition-all ${
+                              materialMode === opt.id ? 'bg-purple-300 ring-2 ring-black' : 'bg-white hover:bg-purple-50'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <label className="block font-black text-sm uppercase tracking-wider mb-2">
+                        Course Topic / Subject Name
                       </label>
                       <input
                         type="text"
                         value={aiTopic}
                         onChange={(e) => setAiTopic(e.target.value)}
                         className="w-full px-4 py-3 bg-white border-[3px] border-black font-bold shadow-[2px_2px_0px_#000] shape-wobble-sm focus:outline-none"
-                        placeholder="e.g. JavaScript & Node.js (optional)"
+                        placeholder="e.g. DBMS / Computer Networks / Operating Systems"
                       />
                     </div>
 
@@ -817,7 +948,7 @@ export default function QuizPageContent(): React.ReactElement {
                         value={notesText}
                         onChange={(e) => setNotesText(e.target.value)}
                         className="w-full p-4 bg-white border-[3px] border-black font-medium shadow-[2px_2px_0px_#000] shape-wobble-sm focus:outline-none text-sm font-mono"
-                        placeholder="Paste paragraph notes or syllabus topics here..."
+                        placeholder="e.g. Unit 1: ER Model, Relational Algebra. Unit 2: SQL Joins, Normalization (1NF, 2NF, 3NF, BCNF). Unit 3: Transactions, ACID, 2PL..."
                         required
                       />
                     </div>
@@ -862,6 +993,7 @@ export default function QuizPageContent(): React.ReactElement {
                         type="submit"
                         variant="accent"
                         icon={Sparkles}
+                        disabled={isLoading}
                         className="text-lg py-3 px-8 bg-purple-400 hover:bg-purple-500 text-black"
                       >
                         {isLoading ? 'Analyzing notes...' : 'Generate AI Quiz Now'}

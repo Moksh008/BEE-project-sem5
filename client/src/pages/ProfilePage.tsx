@@ -23,8 +23,6 @@ export default function ProfilePage(): React.ReactElement {
   const [isSidebarOpen, setIsSidebarOpen] = useState(false);
 
   const initial = (user?.username || 'S').trim().charAt(0).toUpperCase();
-  const avatarUrl =
-    user?.avatar || `https://api.dicebear.com/7.x/fun-emoji/svg?seed=${encodeURIComponent(user?.username || 'Scholar')}`;
 
   const stats = [
     { label: 'Quizzes Completed', val: String(realtime.completedCount), color: 'bg-[#a5b4fc]', icon: Trophy },
@@ -85,16 +83,8 @@ export default function ProfilePage(): React.ReactElement {
           <div className="max-w-4xl mx-auto space-y-8 pb-20">
             {/* Identity Card */}
             <PopCard color="bg-blue-100" className="flex flex-col md:flex-row items-center gap-8 py-8">
-              <div className="relative w-32 h-32 shrink-0 bg-white border-[3px] border-black rounded-full overflow-hidden shadow-[4px_4px_0px_0px_#000] flex items-center justify-center">
-                <span className="absolute text-5xl font-black" aria-hidden="true">{initial}</span>
-                <img
-                  src={avatarUrl}
-                  alt={user?.username || 'Student avatar'}
-                  className="relative w-full h-full object-cover"
-                  onError={(event) => {
-                    (event.currentTarget as HTMLImageElement).style.display = 'none';
-                  }}
-                />
+              <div className="w-32 h-32 shrink-0 bg-yellow-300 border-[3px] border-black rounded-full shadow-[4px_4px_0px_0px_#000] flex items-center justify-center">
+                <span className="text-5xl font-black" aria-hidden="true">{initial}</span>
               </div>
 
               <div className="flex-1 text-center md:text-left">
@@ -106,12 +96,31 @@ export default function ProfilePage(): React.ReactElement {
                 </p>
                 <div className="mt-4 flex flex-wrap items-center justify-center md:justify-start gap-3">
                   <span className="px-3 py-1 bg-yellow-200 border-[2px] border-black shape-wobble-sm font-sketch font-bold text-sm uppercase tracking-widest">
-                    {user?.provider === 'google' ? 'Google OAuth' : 'Email & Password'}
+                    {user?.role === 'admin' ? 'Administrator' : 'Student'}
+                  </span>
+                  <span className="px-3 py-1 bg-green-200 border-[2px] border-black shape-wobble-sm font-sketch font-bold text-sm uppercase tracking-widest">
+                    {user?.provider === 'google'
+                      ? 'Google OAuth'
+                      : user?.provider === 'otp'
+                        ? 'Email OTP Login'
+                        : 'Email & Password'}
                   </span>
                   <span className="px-3 py-1 bg-white border-[2px] border-black shape-wobble-sm font-sketch font-bold text-sm">
-                    UID: {user?.uid || 'guest'}
+                    UID: {user?.uid || '—'}
                   </span>
                 </div>
+                {user?.role === 'admin' && (
+                  <div className="mt-4">
+                    <SketchButton
+                      variant="primary"
+                      icon={ShieldCheck}
+                      onClick={() => navigate('/admin')}
+                      className="text-sm py-2"
+                    >
+                      Open Admin Panel (Manage Users)
+                    </SketchButton>
+                  </div>
+                )}
               </div>
             </PopCard>
 
@@ -144,8 +153,10 @@ export default function ProfilePage(): React.ReactElement {
                 <h3 className="font-black text-lg mb-1">Secured Account</h3>
                 <p className="font-sketch text-lg text-black/70">
                   {user?.provider === 'google'
-                    ? 'Signed in through Google OAuth. Your session is verified by Firebase.'
-                    : 'Signed in with your email and password. A verification message was sent to your inbox on first sign-up.'}
+                    ? 'Signed in through Google OAuth.'
+                    : user?.provider === 'otp'
+                      ? 'Signed in via 6-digit Email OTP verification and JWT session.'
+                      : 'Signed in with your registered email, password, and JWT session.'}
                 </p>
               </div>
             </PopCard>

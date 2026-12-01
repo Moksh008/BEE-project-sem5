@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Menu, LogOut, Play, Sparkles } from 'lucide-react';
+import { Menu, LogOut, Play, Sparkles, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import {
   GlobalStyles,
@@ -61,6 +61,13 @@ export default function DashboardPage(): React.ReactElement {
               <div className="hidden sm:block">
                 <TimeToggle active={timeRange} onChange={setTimeRange} />
               </div>
+            )}
+            {user?.role === 'admin' && (
+              <Link to="/admin">
+                <SketchButton variant="outline" icon={ShieldCheck} className="hidden md:flex text-sm py-2 bg-amber-200 hover:bg-amber-300">
+                  Admin Panel
+                </SketchButton>
+              </Link>
             )}
             <Link to="/quiz">
               <SketchButton variant="accent" icon={Play} className="hidden md:flex text-sm py-2">

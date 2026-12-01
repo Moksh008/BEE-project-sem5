@@ -6,8 +6,11 @@ import {
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
   sendEmailVerification,
+  signOut,
+  onIdTokenChanged,
   Auth,
   UserCredential,
+  User as FirebaseUser,
 } from 'firebase/auth';
 
 const firebaseConfig = {
@@ -72,4 +75,30 @@ export async function loginWithEmailAndPassword(email: string, password: string)
 
     throw error;
   }
+}
+
+/** Returns a fresh Firebase ID token for the active Firebase session, if any. */
+export async function getFreshIdToken(): Promise<string | undefined> {
+  if (!auth.currentUser) return undefined;
+  try {
+    return await auth.currentUser.getIdToken();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Signs out of Firebase client Auth safely. */
+export async function logoutFirebase(): Promise<void> {
+  try {
+    await signOut(auth);
+  } catch {
+    // Ignore signOut errors when not signed in via Firebase
+  }
+}
+
+/** Subscribes to Firebase ID token refreshes. */
+export function subscribeIdTokenChanges(
+  callback: (firebaseUser: FirebaseUser | null) => void
+): () => void {
+  return onIdTokenChanged(auth, callback);
 }

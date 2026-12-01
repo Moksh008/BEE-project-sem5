@@ -1,9 +1,16 @@
 import mongoose, { Schema, Document } from 'mongoose';
 
+export type UserRole = 'student' | 'admin';
+
 export interface IUser extends Document {
   firebaseUid: string;
   email: string;
   displayName: string;
+  passwordHash?: string;
+  role: UserRole;
+  authProvider: 'local' | 'google' | 'firebase';
+  otpCodeHash?: string;
+  otpExpiresAt?: Date;
   avatar?: string;
   quizzesTaken: number;
   totalScore: number;
@@ -15,9 +22,14 @@ export interface IUser extends Document {
 const UserSchema: Schema = new Schema(
   {
     firebaseUid: { type: String, required: true, unique: true },
-    email: { type: String, required: true },
-    displayName: { type: String, required: true },
-    avatar: { type: String, default: 'Felix' },
+    email: { type: String, required: true, lowercase: true, trim: true, index: true },
+    displayName: { type: String, required: true, trim: true },
+    passwordHash: { type: String },
+    role: { type: String, enum: ['student', 'admin'], default: 'student' },
+    authProvider: { type: String, enum: ['local', 'google', 'firebase'], default: 'local' },
+    otpCodeHash: { type: String },
+    otpExpiresAt: { type: Date },
+    avatar: { type: String },
     quizzesTaken: { type: Number, default: 0 },
     totalScore: { type: Number, default: 0 },
     averagePercentage: { type: Number, default: 0 },

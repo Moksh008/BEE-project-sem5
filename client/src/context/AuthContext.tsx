@@ -1,174 +1,320 @@
-import React, { createContext, useContext, useMemo, useState } from 'react';
-import { loginWithGooglePopup, loginWithEmailAndPassword } from '../lib/firebase';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import {
+  loginWithGooglePopup,
+  loginWithEmailAndPassword,
+  getFreshIdToken,
+  logoutFirebase,
+  subscribeIdTokenChanges,
+} from '../lib/firebase';
+import { apiUrl } from '../lib/api';
 
-/**
- * Interface defining the structure of a logged-in User object.
- * Concept: TypeScript Interface for Object Type Safety.
- */
+export type UserRole = 'student' | 'admin';
+
 export interface User {
+  id?: string;
   username: string;
   email?: string;
-  avatar?: string;
   uid?: string;
   idToken?: string;
-  /** Which sign-in method created this session: 'google' | 'email' */
+  role?: UserRole;
+  /** Which sign-in method created this session: 'local' | 'otp' | 'google' | 'email' */
   provider?: string;
 }
 
-/**
- * Interface defining the properties provided by the Auth Context.
- */
+export interface RegisterResult {
+  emailSent: boolean;
+  emailNotice?: string;
+}
+
 export interface AuthContextType {
   user: User | null;
-  login: (username: string) => void;
+  registerUser: (name: string, email: string, password: string) => Promise<RegisterResult>;
+  loginWithPassword: (email: string, password: string) => Promise<void>;
+  requestLoginOtp: (email: string) => Promise<string>;
+  verifyLoginOtp: (email: string, otp: string) => Promise<void>;
   loginWithGoogle: () => Promise<void>;
   loginWithEmail: (email: string, password: string) => Promise<void>;
+  getAuthHeaders: () => Promise<Record<string, string>>;
   logout: () => void;
 }
 
-/** Constant key name used to persist auth data in browser localStorage */
 const authStorageKey = 'quiz-master-auth';
-
-/** React Context instance for broadcasting authentication state across the app */
 const AuthContext = createContext<AuthContextType | null>(null);
 
-/**
- * Helper Function: Reads user authentication data stored in browser localStorage.
- * Concept: LocalStorage Retrieval & JSON Deserialization (JSON.parse).
- * @returns Parsed User object or null if not found/error.
- */
 function readStoredUser(): User | null {
   try {
     const raw = localStorage.getItem(authStorageKey);
     return raw ? (JSON.parse(raw) as User) : null;
-  } catch (error) {
+  } catch {
     return null;
   }
 }
 
-/**
- * React Context Provider Component: Wraps the app to share user state and login/logout methods.
- * Concept: Higher-Order Provider Pattern & React Context API.
- */
 export function AuthProvider({ children }: { children: React.ReactNode }): React.ReactElement {
-  // State: Holds currently active user, initialized lazily from localStorage
   const [user, setUser] = useState<User | null>(readStoredUser);
 
-  /**
-   * Function: Perform Guest Login.
-   * Concept: Object creation, String Trimming, LocalStorage Persistence & React State Update.
-   * @param username - Player handle entered by the student.
-   */
-  function login(username: string) {
-    const normalizedName = username.trim() || 'Player';
-    const nextUser: User = { username: normalizedName };
-    localStorage.setItem(authStorageKey, JSON.stringify(nextUser));
-    setUser(nextUser);
-  }
+  // Keep Firebase ID tokens fresh when signed in via Firebase OAuth
+  useEffect(() => {
+    return subscribeIdTokenChanges(async (firebaseUser) => {
+      if (!firebaseUser) return;
+      try {
+        const freshToken = await firebaseUser.getIdToken();
+        setUser((prev) => {
+          if (!prev || prev.uid !== firebaseUser.uid) return prev;
+          if (prev.provider !== 'google' && prev.provider !== 'email') return prev;
+          if (prev.idToken === freshToken) return prev;
+          const updated = { ...prev, idToken: freshToken };
+          localStorage.setItem(authStorageKey, JSON.stringify(updated));
+          return updated;
+        });
+      } catch {
+        // Ignore refresh failures when offline
+      }
+    });
+  }, []);
 
-  /**
-   * Asynchronous Function: Perform Google OAuth Login using Firebase SDK Popup.
-   * Concept: Promises, Async/Await, Third-party Auth Integration, REST Sync Fetch.
-   */
-  /** Helper: Persist the session locally and sync the profile with the Express backend API. */
-  async function persistSession(nextUser: User) {
+  // Sync latest role and profile fields from backend /api/auth/me on mount
+  useEffect(() => {
+    if (!user?.idToken) return;
+    let active = true;
+    fetch(apiUrl('/api/auth/me'), {
+      headers: { Authorization: `Bearer ${user.idToken}` },
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (!active || !data) return;
+        const nextRole: UserRole = data.role === 'admin' ? 'admin' : 'student';
+        const nextName = data.displayName || user.username;
+        if (nextRole !== user.role || nextName !== user.username) {
+          const updated: User = { ...user, role: nextRole, username: nextName };
+          localStorage.setItem(authStorageKey, JSON.stringify(updated));
+          setUser(updated);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      active = false;
+    };
+  }, [user?.idToken]);
+
+  const saveLocalSession = useCallback((nextUser: User) => {
     localStorage.setItem(authStorageKey, JSON.stringify(nextUser));
     setUser(nextUser);
+  }, []);
+
+  const registerUser = useCallback(
+    async (name: string, email: string, password: string): Promise<RegisterResult> => {
+      const res = await fetch(apiUrl('/api/auth/register'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Registration failed.');
+      }
+
+      const nextUser: User = {
+        id: data.user?.id,
+        username: data.user?.displayName || name,
+        email: data.user?.email || email,
+        uid: data.user?.firebaseUid,
+        idToken: data.token,
+        role: data.user?.role === 'admin' ? 'admin' : 'student',
+        provider: 'local',
+      };
+      saveLocalSession(nextUser);
+      return {
+        emailSent: Boolean(data.emailSent),
+        emailNotice: data.emailNotice,
+      };
+    },
+    [saveLocalSession]
+  );
+
+  const loginWithPassword = useCallback(
+    async (email: string, password: string): Promise<void> => {
+      const res = await fetch(apiUrl('/api/auth/login'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Sign-in failed.');
+      }
+
+      const nextUser: User = {
+        id: data.user?.id,
+        username: data.user?.displayName || email.split('@')[0],
+        email: data.user?.email || email,
+        uid: data.user?.firebaseUid,
+        idToken: data.token,
+        role: data.user?.role === 'admin' ? 'admin' : 'student',
+        provider: 'local',
+      };
+      saveLocalSession(nextUser);
+    },
+    [saveLocalSession]
+  );
+
+  const requestLoginOtp = useCallback(async (email: string): Promise<string> => {
+    const res = await fetch(apiUrl('/api/auth/login-otp/request'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not send OTP.');
+    }
+    return data.message || 'OTP sent to your email.';
+  }, []);
+
+  const verifyLoginOtp = useCallback(
+    async (email: string, otp: string): Promise<void> => {
+      const res = await fetch(apiUrl('/api/auth/login-otp/verify'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, otp }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'OTP verification failed.');
+      }
+
+      const nextUser: User = {
+        id: data.user?.id,
+        username: data.user?.displayName || email.split('@')[0],
+        email: data.user?.email || email,
+        uid: data.user?.firebaseUid,
+        idToken: data.token,
+        role: data.user?.role === 'admin' ? 'admin' : 'student',
+        provider: 'otp',
+      };
+      saveLocalSession(nextUser);
+    },
+    [saveLocalSession]
+  );
+
+  async function persistFirebaseSession(nextUser: User) {
+    saveLocalSession(nextUser);
 
     try {
-      await fetch('/api/auth/sync', {
+      const syncRes = await fetch(apiUrl('/api/auth/sync'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          Authorization: `Bearer ${nextUser.idToken}`,
+          ...(nextUser.idToken ? { Authorization: `Bearer ${nextUser.idToken}` } : {}),
         },
+        body: JSON.stringify({
+          displayName: nextUser.username,
+        }),
       });
+      if (syncRes.ok) {
+        const syncData = await syncRes.json().catch(() => null);
+        if (syncData?.user?.role) {
+          saveLocalSession({
+            ...nextUser,
+            id: syncData.user.id,
+            role: syncData.user.role === 'admin' ? 'admin' : 'student',
+          });
+        }
+      }
     } catch (err) {
       console.warn('Backend sync failed during login:', err);
     }
   }
 
-  async function loginWithGoogle() {
-    try {
-      // 1. Launch Firebase Google Sign-In Popup (Promise)
-      const result = await loginWithGooglePopup();
-      const firebaseUser = result.user;
-      const idToken = await firebaseUser.getIdToken();
+  const loginWithGoogle = useCallback(async () => {
+    const result = await loginWithGooglePopup();
+    const firebaseUser = result.user;
+    const idToken = await firebaseUser.getIdToken();
 
-      // 2. Format user credentials object
-      const nextUser: User = {
-        username: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Google Scholar',
-        email: firebaseUser.email || undefined,
-        avatar: firebaseUser.photoURL || undefined,
-        uid: firebaseUser.uid,
-        idToken,
-        provider: 'google',
-      };
+    const nextUser: User = {
+      username: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Scholar',
+      email: firebaseUser.email || undefined,
+      uid: firebaseUser.uid,
+      idToken,
+      role: 'student',
+      provider: 'google',
+    };
 
-      // 3. Persist to localStorage, update state and sync backend profile
-      await persistSession(nextUser);
-    } catch (error) {
-      console.error('Google OAuth Login error:', error);
-      throw error;
+    await persistFirebaseSession(nextUser);
+  }, []);
+
+  const loginWithEmail = useCallback(async (email: string, password: string) => {
+    const credential = await loginWithEmailAndPassword(email, password);
+    const firebaseUser = credential.user;
+    const idToken = await firebaseUser.getIdToken();
+
+    const nextUser: User = {
+      username: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Scholar',
+      email: firebaseUser.email || email,
+      uid: firebaseUser.uid,
+      idToken,
+      role: 'student',
+      provider: 'email',
+    };
+
+    await persistFirebaseSession(nextUser);
+  }, []);
+
+  const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
+    if (user?.provider === 'google' || user?.provider === 'email') {
+      const freshToken = await getFreshIdToken();
+      if (freshToken) {
+        return { Authorization: `Bearer ${freshToken}` };
+      }
     }
-  }
-
-  /**
-   * Asynchronous Function: Perform Email + Password Sign-In using Firebase.
-   * First sign-in creates the account (verification email is sent by the SDK helper),
-   * later sign-ins verify the stored credentials.
-   */
-  async function loginWithEmail(email: string, password: string) {
-    try {
-      const credential = await loginWithEmailAndPassword(email, password);
-      const firebaseUser = credential.user;
-      const idToken = await firebaseUser.getIdToken();
-
-      const nextUser: User = {
-        username: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Scholar',
-        email: firebaseUser.email || email,
-        avatar: firebaseUser.photoURL || undefined,
-        uid: firebaseUser.uid,
-        idToken,
-        provider: 'email',
-      };
-
-      await persistSession(nextUser);
-    } catch (error) {
-      console.error('Email Login error:', error);
-      throw error;
+    if (user?.idToken) {
+      return { Authorization: `Bearer ${user.idToken}` };
     }
-  }
+    if (user?.username) {
+      return { 'x-user-name': user.username };
+    }
+    return {};
+  }, [user]);
 
-  /**
-   * Function: Perform Logout.
-   * Concept: LocalStorage Clearing & State Reset.
-   */
-  function logout() {
+  const logout = useCallback(() => {
     localStorage.removeItem(authStorageKey);
     setUser(null);
-  }
+    void logoutFirebase();
+  }, []);
 
-  // Memoize context value object to optimize rendering performance
   const value = useMemo(
-    () => ({ user, login, loginWithGoogle, loginWithEmail, logout }),
-    [user]
+    () => ({
+      user,
+      registerUser,
+      loginWithPassword,
+      requestLoginOtp,
+      verifyLoginOtp,
+      loginWithGoogle,
+      loginWithEmail,
+      getAuthHeaders,
+      logout,
+    }),
+    [
+      user,
+      registerUser,
+      loginWithPassword,
+      requestLoginOtp,
+      verifyLoginOtp,
+      loginWithGoogle,
+      loginWithEmail,
+      getAuthHeaders,
+      logout,
+    ]
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
-/**
- * Custom React Hook: Exposes the authentication context to any functional component.
- * Concept: Custom React Hooks (`useAuth`).
- * @returns AuthContextType containing user state and authentication methods.
- */
 export function useAuth(): AuthContextType {
   const context = useContext(AuthContext);
-
   if (!context) {
     throw new Error('useAuth must be used within AuthProvider');
   }
-
   return context;
 }

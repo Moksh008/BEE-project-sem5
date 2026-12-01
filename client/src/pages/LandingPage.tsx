@@ -78,7 +78,7 @@ export default function LandingPage(): React.ReactElement {
           </h1>
 
           <p className="font-sketch text-xl md:text-2xl text-black/80 max-w-2xl mb-8 leading-relaxed">
-            An interactive assessment platform featuring timed quiz challenges, Groq Llama 3.3 AI syllabus generators, live rank analytics, and instant score breakdowns.
+            An interactive assessment platform featuring Email OTP authentication, Admin user management, timed quizzes, Groq AI syllabus generators, and live MongoDB leaderboards.
           </p>
 
           <div className="flex flex-wrap items-center justify-center gap-4">
@@ -207,15 +207,12 @@ export default function LandingPage(): React.ReactElement {
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6">
             {teamMembers.map((member) => (
               <PopCard key={member.id} color="bg-indigo-100" className="p-6 flex flex-col items-center text-center">
-                <div className="w-20 h-20 bg-white border-[3px] border-black rounded-full mb-4 shadow-[3px_3px_0px_#000] overflow-hidden">
-                  <img
-                    src={`https://api.dicebear.com/7.x/fun-emoji/svg?seed=${member.avatar}`}
-                    alt={member.name}
-                    className="w-full h-full object-cover"
-                  />
+                <div className={`w-20 h-20 ${member.color} border-[3px] border-black rounded-full mb-4 shadow-[3px_3px_0px_#000] flex items-center justify-center font-black text-2xl`}>
+                  {member.initials}
                 </div>
                 <h4 className="font-black text-lg mb-1">{member.name}</h4>
-                <p className="font-sketch text-sm font-bold text-amber-700">{member.role}</p>
+                <p className="font-sketch text-sm font-bold text-amber-700 mb-2">{member.role}</p>
+                <p className="font-sketch text-xs text-black/70">{member.modules}</p>
               </PopCard>
             ))}
           </div>
