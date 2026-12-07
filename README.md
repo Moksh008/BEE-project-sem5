@@ -14,7 +14,7 @@ An interactive, full-stack ready Quiz Platform built for students to take subjec
 - 📈 **Live Leaderboard & Sync** — scores are written to MongoDB Atlas behind the scenes; the dashboard polls/reads them in real time. Scores, users and the question bank all live in the **`beepro`** database.
 - 💾 **Profile Page** — view your account (name, email, sign-in method, UID), live stats, and log out.
 
----
+----
 
 ## 🛠️ Tech Stack
 
