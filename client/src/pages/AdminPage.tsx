@@ -63,6 +63,10 @@ export default function AdminPage(): React.ReactElement {
     try {
       const headers = await getAuthHeaders();
       const res = await fetch(apiUrl('/api/admin/users'), { headers });
+      if (res.status === 401) {
+        logout();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
         throw new Error(data.error || 'Failed to load users.');
@@ -74,7 +78,7 @@ export default function AdminPage(): React.ReactElement {
     } finally {
       setIsLoading(false);
     }
-  }, [getAuthHeaders]);
+  }, [getAuthHeaders, logout]);
 
   useEffect(() => {
     if (user?.role === 'admin') {
@@ -102,6 +106,10 @@ export default function AdminPage(): React.ReactElement {
           role: newRole,
         }),
       });
+      if (res.status === 401) {
+        logout();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Failed to create user.');
 
@@ -151,6 +159,10 @@ export default function AdminPage(): React.ReactElement {
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify(payload),
       });
+      if (res.status === 401) {
+        logout();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Failed to update user.');
 
@@ -174,6 +186,10 @@ export default function AdminPage(): React.ReactElement {
         method: 'DELETE',
         headers,
       });
+      if (res.status === 401) {
+        logout();
+        return;
+      }
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.error || 'Failed to delete user.');
 

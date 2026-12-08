@@ -1,11 +1,4 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import {
-  loginWithGooglePopup,
-  loginWithEmailAndPassword,
-  getFreshIdToken,
-  logoutFirebase,
-  subscribeIdTokenChanges,
-} from '../lib/firebase';
 import { apiUrl } from '../lib/api';
 
 export type UserRole = 'student' | 'admin';
@@ -17,8 +10,10 @@ export interface User {
   uid?: string;
   idToken?: string;
   role?: UserRole;
-  /** Which sign-in method created this session: 'local' | 'otp' | 'google' | 'email' */
+  /** Which sign-in method created this session: 'local' | 'otp' */
   provider?: string;
+  isEmailVerified?: boolean;
+  hasPassword?: boolean;
 }
 
 export interface RegisterResult {
@@ -28,17 +23,20 @@ export interface RegisterResult {
 
 export interface AuthContextType {
   user: User | null;
-  registerUser: (name: string, email: string, password: string) => Promise<RegisterResult>;
+  requestRegistrationOtp: (name: string, email: string, password: string) => Promise<string>;
+  verifyRegistrationOtp: (email: string, otp: string) => Promise<RegisterResult>;
   loginWithPassword: (email: string, password: string) => Promise<void>;
   requestLoginOtp: (email: string) => Promise<string>;
   verifyLoginOtp: (email: string, otp: string) => Promise<void>;
-  loginWithGoogle: () => Promise<void>;
-  loginWithEmail: (email: string, password: string) => Promise<void>;
+  requestPasswordReset: (email: string) => Promise<string>;
+  confirmPasswordReset: (email: string, otp: string, newPassword: string) => Promise<void>;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<string>;
   getAuthHeaders: () => Promise<Record<string, string>>;
   logout: () => void;
 }
 
 const authStorageKey = 'quiz-master-auth';
+const leaderboardStorageKey = 'quiz-master-leaderboard';
 const AuthContext = createContext<AuthContextType | null>(null);
 
 function readStoredUser(): User | null {
@@ -53,58 +51,74 @@ function readStoredUser(): User | null {
 export function AuthProvider({ children }: { children: React.ReactNode }): React.ReactElement {
   const [user, setUser] = useState<User | null>(readStoredUser);
 
-  // Keep Firebase ID tokens fresh when signed in via Firebase OAuth
-  useEffect(() => {
-    return subscribeIdTokenChanges(async (firebaseUser) => {
-      if (!firebaseUser) return;
-      try {
-        const freshToken = await firebaseUser.getIdToken();
-        setUser((prev) => {
-          if (!prev || prev.uid !== firebaseUser.uid) return prev;
-          if (prev.provider !== 'google' && prev.provider !== 'email') return prev;
-          if (prev.idToken === freshToken) return prev;
-          const updated = { ...prev, idToken: freshToken };
-          localStorage.setItem(authStorageKey, JSON.stringify(updated));
-          return updated;
-        });
-      } catch {
-        // Ignore refresh failures when offline
-      }
-    });
+  const saveLocalSession = useCallback((nextUser: User) => {
+    localStorage.setItem(authStorageKey, JSON.stringify(nextUser));
+    setUser(nextUser);
   }, []);
 
-  // Sync latest role and profile fields from backend /api/auth/me on mount
+  const logout = useCallback(() => {
+    localStorage.removeItem(authStorageKey);
+    localStorage.removeItem(leaderboardStorageKey);
+    setUser(null);
+  }, []);
+
+  // Sync latest role and profile fields from backend /api/auth/me on mount; clear expired/invalid sessions
   useEffect(() => {
     if (!user?.idToken) return;
     let active = true;
+
     fetch(apiUrl('/api/auth/me'), {
       headers: { Authorization: `Bearer ${user.idToken}` },
     })
-      .then((res) => (res.ok ? res.json() : null))
+      .then(async (res) => {
+        if (res.status === 401) {
+          if (active) logout();
+          return null;
+        }
+        return res.ok ? res.json() : null;
+      })
       .then((data) => {
         if (!active || !data) return;
-        const nextRole: UserRole = data.role === 'admin' ? 'admin' : 'student';
-        const nextName = data.displayName || user.username;
-        if (nextRole !== user.role || nextName !== user.username) {
-          const updated: User = { ...user, role: nextRole, username: nextName };
+        setUser((prev) => {
+          if (!prev) return prev;
+          const nextRole: UserRole = data.role === 'admin' ? 'admin' : 'student';
+          const nextName = data.displayName || prev.username;
+          const nextVerified = Boolean(data.isEmailVerified);
+          const nextHasPassword =
+            data.hasPassword !== undefined ? Boolean(data.hasPassword) : prev.hasPassword;
+          const nextUid = data.firebaseUid || prev.uid;
+
+          if (
+            nextRole === prev.role &&
+            nextName === prev.username &&
+            nextVerified === prev.isEmailVerified &&
+            nextHasPassword === prev.hasPassword &&
+            nextUid === prev.uid
+          ) {
+            return prev;
+          }
+
+          const updated: User = {
+            ...prev,
+            uid: nextUid,
+            role: nextRole,
+            username: nextName,
+            isEmailVerified: nextVerified,
+            hasPassword: nextHasPassword,
+          };
           localStorage.setItem(authStorageKey, JSON.stringify(updated));
-          setUser(updated);
-        }
+          return updated;
+        });
       })
       .catch(() => {});
 
     return () => {
       active = false;
     };
-  }, [user?.idToken]);
+  }, [user?.idToken, logout]);
 
-  const saveLocalSession = useCallback((nextUser: User) => {
-    localStorage.setItem(authStorageKey, JSON.stringify(nextUser));
-    setUser(nextUser);
-  }, []);
-
-  const registerUser = useCallback(
-    async (name: string, email: string, password: string): Promise<RegisterResult> => {
+  const requestRegistrationOtp = useCallback(
+    async (name: string, email: string, password: string): Promise<string> => {
       const res = await fetch(apiUrl('/api/auth/register'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -112,17 +126,35 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        throw new Error(data.error || 'Registration failed.');
+        throw new Error(data.error || 'Could not send registration verification OTP.');
+      }
+      return data.message || 'Verification OTP sent to your email.';
+    },
+    []
+  );
+
+  const verifyRegistrationOtp = useCallback(
+    async (email: string, otp: string): Promise<RegisterResult> => {
+      const res = await fetch(apiUrl('/api/auth/register/verify'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, otp }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Registration verification failed.');
       }
 
       const nextUser: User = {
         id: data.user?.id,
-        username: data.user?.displayName || name,
+        username: data.user?.displayName || email.split('@')[0],
         email: data.user?.email || email,
         uid: data.user?.firebaseUid,
         idToken: data.token,
         role: data.user?.role === 'admin' ? 'admin' : 'student',
         provider: 'local',
+        isEmailVerified: Boolean(data.user?.isEmailVerified),
+        hasPassword: data.user?.hasPassword !== undefined ? Boolean(data.user.hasPassword) : true,
       };
       saveLocalSession(nextUser);
       return {
@@ -153,6 +185,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
         idToken: data.token,
         role: data.user?.role === 'admin' ? 'admin' : 'student',
         provider: 'local',
+        isEmailVerified: Boolean(data.user?.isEmailVerified),
+        hasPassword: data.user?.hasPassword !== undefined ? Boolean(data.user.hasPassword) : true,
       };
       saveLocalSession(nextUser);
     },
@@ -192,82 +226,91 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
         idToken: data.token,
         role: data.user?.role === 'admin' ? 'admin' : 'student',
         provider: 'otp',
+        isEmailVerified: Boolean(data.user?.isEmailVerified),
+        hasPassword: Boolean(data.user?.hasPassword),
       };
       saveLocalSession(nextUser);
     },
     [saveLocalSession]
   );
 
-  async function persistFirebaseSession(nextUser: User) {
-    saveLocalSession(nextUser);
+  const requestPasswordReset = useCallback(async (email: string): Promise<string> => {
+    const res = await fetch(apiUrl('/api/auth/password-reset/request'), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || 'Could not send password reset OTP.');
+    }
+    return data.message || 'Password reset OTP sent to your email.';
+  }, []);
 
-    try {
-      const syncRes = await fetch(apiUrl('/api/auth/sync'), {
+  const confirmPasswordReset = useCallback(
+    async (email: string, otp: string, newPassword: string): Promise<void> => {
+      const res = await fetch(apiUrl('/api/auth/password-reset/confirm'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, otp, newPassword }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.error || 'Could not reset password.');
+      }
+
+      const nextUser: User = {
+        id: data.user?.id,
+        username: data.user?.displayName || email.split('@')[0],
+        email: data.user?.email || email,
+        uid: data.user?.firebaseUid,
+        idToken: data.token,
+        role: data.user?.role === 'admin' ? 'admin' : 'student',
+        provider: 'local',
+        isEmailVerified: Boolean(data.user?.isEmailVerified),
+        hasPassword: true,
+      };
+      saveLocalSession(nextUser);
+    },
+    [saveLocalSession]
+  );
+
+  const changePassword = useCallback(
+    async (currentPassword: string, newPassword: string): Promise<string> => {
+      if (!user?.idToken) {
+        throw new Error('You must be signed in to change your password.');
+      }
+      const res = await fetch(apiUrl('/api/auth/change-password'), {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
-          ...(nextUser.idToken ? { Authorization: `Bearer ${nextUser.idToken}` } : {}),
+          Authorization: `Bearer ${user.idToken}`,
         },
-        body: JSON.stringify({
-          displayName: nextUser.username,
-        }),
+        body: JSON.stringify({ currentPassword, newPassword }),
       });
-      if (syncRes.ok) {
-        const syncData = await syncRes.json().catch(() => null);
-        if (syncData?.user?.role) {
-          saveLocalSession({
-            ...nextUser,
-            id: syncData.user.id,
-            role: syncData.user.role === 'admin' ? 'admin' : 'student',
-          });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (res.status === 401 && !/current password/i.test(data.error || '')) {
+          logout();
         }
+        throw new Error(data.error || 'Failed to update password.');
       }
-    } catch (err) {
-      console.warn('Backend sync failed during login:', err);
-    }
-  }
-
-  const loginWithGoogle = useCallback(async () => {
-    const result = await loginWithGooglePopup();
-    const firebaseUser = result.user;
-    const idToken = await firebaseUser.getIdToken();
-
-    const nextUser: User = {
-      username: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Scholar',
-      email: firebaseUser.email || undefined,
-      uid: firebaseUser.uid,
-      idToken,
-      role: 'student',
-      provider: 'google',
-    };
-
-    await persistFirebaseSession(nextUser);
-  }, []);
-
-  const loginWithEmail = useCallback(async (email: string, password: string) => {
-    const credential = await loginWithEmailAndPassword(email, password);
-    const firebaseUser = credential.user;
-    const idToken = await firebaseUser.getIdToken();
-
-    const nextUser: User = {
-      username: firebaseUser.displayName || firebaseUser.email?.split('@')[0] || 'Scholar',
-      email: firebaseUser.email || email,
-      uid: firebaseUser.uid,
-      idToken,
-      role: 'student',
-      provider: 'email',
-    };
-
-    await persistFirebaseSession(nextUser);
-  }, []);
+      setUser((prev) => {
+        if (!prev) return prev;
+        const updated: User = {
+          ...prev,
+          hasPassword: true,
+          ...(typeof data.token === 'string' && data.token ? { idToken: data.token } : {}),
+        };
+        localStorage.setItem(authStorageKey, JSON.stringify(updated));
+        return updated;
+      });
+      return data.message || 'Password updated successfully.';
+    },
+    [user?.idToken, logout]
+  );
 
   const getAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
-    if (user?.provider === 'google' || user?.provider === 'email') {
-      const freshToken = await getFreshIdToken();
-      if (freshToken) {
-        return { Authorization: `Bearer ${freshToken}` };
-      }
-    }
     if (user?.idToken) {
       return { Authorization: `Bearer ${user.idToken}` };
     }
@@ -277,32 +320,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }): React
     return {};
   }, [user]);
 
-  const logout = useCallback(() => {
-    localStorage.removeItem(authStorageKey);
-    setUser(null);
-    void logoutFirebase();
-  }, []);
-
   const value = useMemo(
     () => ({
       user,
-      registerUser,
+      requestRegistrationOtp,
+      verifyRegistrationOtp,
       loginWithPassword,
       requestLoginOtp,
       verifyLoginOtp,
-      loginWithGoogle,
-      loginWithEmail,
+      requestPasswordReset,
+      confirmPasswordReset,
+      changePassword,
       getAuthHeaders,
       logout,
     }),
     [
       user,
-      registerUser,
+      requestRegistrationOtp,
+      verifyRegistrationOtp,
       loginWithPassword,
       requestLoginOtp,
       verifyLoginOtp,
-      loginWithGoogle,
-      loginWithEmail,
+      requestPasswordReset,
+      confirmPasswordReset,
+      changePassword,
       getAuthHeaders,
       logout,
     ]
