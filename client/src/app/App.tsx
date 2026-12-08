@@ -44,7 +44,7 @@ export default function App(): React.ReactElement {
             <Route
               path="/admin"
               element={
-                <ProtectedRoute>
+                <ProtectedRoute requireAdmin>
                   <AdminPage />
                 </ProtectedRoute>
               }

@@ -272,9 +272,7 @@ export function Sidebar({ active, setActive, isOpen, setIsOpen }: { active: stri
                 ? 'Administrator Account'
                 : user?.provider === 'otp'
                   ? 'Email OTP Verified'
-                  : user?.provider === 'google'
-                    ? 'Google OAuth Active'
-                    : 'Registered Student'}
+                  : 'Registered Student'}
             </p>
             <SketchButton variant="outline" className="w-full text-sm py-1" onClick={() => navigate('/profile')} icon={User}>View Profile</SketchButton>
           </PopCard>
@@ -312,7 +310,7 @@ export interface LeaderboardRow {
  * Syncs local quiz attempts (`localStorage`) with backend `/api/leaderboard` and `/api/auth/me`.
  */
 export function useRealtimeStats() {
-  const { user, getAuthHeaders } = useAuth();
+  const { user, getAuthHeaders, logout } = useAuth();
   const [stats, setStats] = useState({
     completedCount: 0,
     avgScore: 0,
@@ -349,6 +347,10 @@ export function useRealtimeStats() {
         try {
           const authHeaders = await getAuthHeaders();
           const meRes = await fetch(apiUrl('/api/auth/me'), { headers: authHeaders });
+          if (meRes.status === 401) {
+            if (isMounted) logout();
+            return;
+          }
           if (meRes.ok) {
             const meData = await meRes.json();
             if (Array.isArray(meData?.recentScores) && meData.recentScores.length > 0) {
@@ -413,7 +415,7 @@ export function useRealtimeStats() {
       window.removeEventListener('storage', refreshStats);
       window.removeEventListener('quiz-stats-updated', refreshStats);
     };
-  }, [user?.idToken, user?.username, getAuthHeaders]);
+  }, [user?.idToken, user?.username, getAuthHeaders, logout]);
 
   return stats;
 }

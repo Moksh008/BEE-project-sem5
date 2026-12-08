@@ -6,7 +6,8 @@ import express, { Request, Response } from 'express';
 import cors from 'cors';
 import { connectDB } from './config/db.js';
 import { seedQuestionBank } from './config/seed.js';
-import { initFirebase } from './config/firebase.js';
+import { cleanupExpiredPendingRegistrations } from './controllers/authController.js';
+import { isUsingDefaultJwtSecret } from './middleware/auth.js';
 import { getActiveEmailProvider, isEmailConfigured } from './services/emailService.js';
 import authRoutes from './routes/authRoutes.js';
 import adminRoutes from './routes/adminRoutes.js';
@@ -17,11 +18,18 @@ import aiRoutes from './routes/aiRoutes.js';
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Initialize Database & Firebase Admin SDK Services, then seed the question bank
-initFirebase();
+if (isUsingDefaultJwtSecret()) {
+  console.warn('⚠️  JWT_SECRET is unset or using a placeholder. Set a strong JWT_SECRET in server/.env.');
+}
+
+// Initialize Database, seed the question bank, and sweep expired PendingRegistration docs periodically
 connectDB().then((connected: boolean) => {
   if (connected) {
     void seedQuestionBank();
+    void cleanupExpiredPendingRegistrations();
+    setInterval(() => {
+      void cleanupExpiredPendingRegistrations();
+    }, 15 * 60 * 1000).unref();
   }
 });
 
@@ -55,7 +63,8 @@ app.get('/api/health', (_req: Request, res: Response) => {
     emailProvider: getActiveEmailProvider(),
     features: [
       'mongodb-atlas',
-      'jwt-email-otp-auth',
+      'custom-jwt-smtp-otp-auth',
+      'mandatory-registration-otp',
       'admin-user-management',
       'quiz-engine',
       'leaderboard',

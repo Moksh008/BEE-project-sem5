@@ -5,6 +5,9 @@ import { Response } from 'express';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 import { User, UserRole } from '../models/User.js';
 
+const ADMIN_SAFE_PROJECTION =
+  '-passwordHash -otpCodeHash -otpExpiresAt -otpAttempts -otpLastSentAt -resetOtpHash -resetOtpExpiresAt -resetAttempts -resetLastSentAt';
+
 function toSafeRole(role: unknown): UserRole {
   return role === 'admin' ? 'admin' : 'student';
 }
@@ -17,7 +20,7 @@ export async function listUsers(_req: AuthenticatedRequest, res: Response): Prom
   try {
     const users = await User.find()
       .sort({ createdAt: -1 })
-      .select('-passwordHash -otpCodeHash -otpExpiresAt')
+      .select(ADMIN_SAFE_PROJECTION)
       .lean();
 
     const adminCount = users.filter((u) => u.role === 'admin').length;
@@ -51,8 +54,8 @@ export async function createUserByAdmin(req: AuthenticatedRequest, res: Response
       res.status(400).json({ error: 'Display name must be at least 2 characters.' });
       return;
     }
-    if (!/^\S+@\S+\.\S+$/.test(email)) {
-      res.status(400).json({ error: 'Please provide a valid email address.' });
+    if (!/^\S+@\S+\.\S+$/.test(email) || email.endsWith('@bee-pro.edu')) {
+      res.status(400).json({ error: 'Please provide a valid, non-synthetic email address.' });
       return;
     }
     if (password.length < 6) {
@@ -74,10 +77,11 @@ export async function createUserByAdmin(req: AuthenticatedRequest, res: Response
       passwordHash,
       role,
       authProvider: 'local',
+      isEmailVerified: true,
     });
 
     const sanitized = await User.findById(created._id)
-      .select('-passwordHash -otpCodeHash -otpExpiresAt')
+      .select(ADMIN_SAFE_PROJECTION)
       .lean();
 
     res.status(201).json({ message: 'User created successfully.', user: sanitized });
@@ -121,8 +125,8 @@ export async function updateUserByAdmin(req: AuthenticatedRequest, res: Response
     }
 
     if (email !== undefined && email !== user.email) {
-      if (!/^\S+@\S+\.\S+$/.test(email)) {
-        res.status(400).json({ error: 'Please provide a valid email address.' });
+      if (!/^\S+@\S+\.\S+$/.test(email) || email.endsWith('@bee-pro.edu')) {
+        res.status(400).json({ error: 'Please provide a valid, non-synthetic email address.' });
         return;
       }
       const conflict = await User.findOne({ email, _id: { $ne: user._id } });
@@ -133,10 +137,15 @@ export async function updateUserByAdmin(req: AuthenticatedRequest, res: Response
       user.email = email;
     }
 
+    let shouldBumpTokenVersion = false;
+
     if (nextRole !== undefined) {
       if (user.firebaseUid === req.user?.uid && nextRole !== 'admin') {
         res.status(400).json({ error: 'You cannot remove your own admin role.' });
         return;
+      }
+      if (user.role !== nextRole) {
+        shouldBumpTokenVersion = true;
       }
       user.role = nextRole;
     }
@@ -147,12 +156,17 @@ export async function updateUserByAdmin(req: AuthenticatedRequest, res: Response
         return;
       }
       user.passwordHash = await bcrypt.hash(password, 10);
+      shouldBumpTokenVersion = true;
+    }
+
+    if (shouldBumpTokenVersion) {
+      user.tokenVersion = (user.tokenVersion ?? 0) + 1;
     }
 
     await user.save();
 
     const sanitized = await User.findById(user._id)
-      .select('-passwordHash -otpCodeHash -otpExpiresAt')
+      .select(ADMIN_SAFE_PROJECTION)
       .lean();
 
     res.json({ message: 'User updated successfully.', user: sanitized });

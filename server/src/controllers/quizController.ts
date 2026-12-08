@@ -166,14 +166,11 @@ export async function submitQuiz(req: AuthenticatedRequest, res: Response): Prom
           { firebaseUid: req.user.uid },
           {
             $set: {
-              email: req.user.email || `${req.user.uid}@bee-pro.edu`,
-              displayName: req.user.name || safeUsername,
               quizzesTaken: agg?.quizzesTaken ?? 1,
               totalScore: agg?.totalScore ?? safeScore,
               averagePercentage: Math.round(agg?.averagePercentage ?? percentage),
             },
-          },
-          { upsert: true }
+          }
         );
       }
     } catch {

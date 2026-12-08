@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
-import { getFirebaseAuth, isFirebaseInitialized } from '../config/firebase.js';
 import { User, UserRole } from '../models/User.js';
 
 export interface AuthTokenPayload {
@@ -9,24 +8,55 @@ export interface AuthTokenPayload {
   email?: string;
   name?: string;
   role?: UserRole;
+  tokenVersion?: number;
 }
 
 export interface AuthenticatedRequest extends Request {
   user?: AuthTokenPayload;
 }
 
+const WEAK_DEFAULT_SECRETS = new Set([
+  'quizmaster-dev-jwt-secret-change-in-prod',
+  'change_this_to_a_strong_random_secret',
+]);
+
 function getJwtSecret(): string {
-  return process.env.JWT_SECRET || 'quizmaster-dev-jwt-secret-change-in-prod';
+  const secret = (process.env.JWT_SECRET || '').trim();
+  const isProd = process.env.NODE_ENV === 'production' || process.env.RENDER === 'true';
+
+  if (secret && (!isProd || !WEAK_DEFAULT_SECRETS.has(secret))) {
+    return secret;
+  }
+
+  if (isProd) {
+    throw new Error('A strong JWT_SECRET must be configured in production.');
+  }
+
+  return 'quizmaster-dev-jwt-secret-change-in-prod';
+}
+
+export function isUsingDefaultJwtSecret(): boolean {
+  const secret = (process.env.JWT_SECRET || '').trim();
+  return !secret || WEAK_DEFAULT_SECRETS.has(secret);
 }
 
 export function signAppToken(payload: AuthTokenPayload): string {
-  return jwt.sign(payload, getJwtSecret(), { expiresIn: '7d' });
+  return jwt.sign(
+    {
+      ...payload,
+      tokenVersion: payload.tokenVersion ?? 0,
+    },
+    getJwtSecret(),
+    { expiresIn: '7d', algorithm: 'HS256' }
+  );
 }
 
-function verifyAppToken(token: string): AuthTokenPayload | null {
+export function verifyAppToken(token: string): AuthTokenPayload | null {
   try {
-    const decoded = jwt.verify(token, getJwtSecret()) as AuthTokenPayload;
-    if (decoded && typeof decoded.uid === 'string') {
+    const decoded = jwt.verify(token, getJwtSecret(), {
+      algorithms: ['HS256'],
+    }) as AuthTokenPayload;
+    if (decoded && typeof decoded.uid === 'string' && decoded.uid.trim().length > 0) {
       return decoded;
     }
     return null;
@@ -35,9 +65,32 @@ function verifyAppToken(token: string): AuthTokenPayload | null {
   }
 }
 
+async function resolveActiveTokenUser(
+  jwtUser: AuthTokenPayload
+): Promise<{ ok: true; role: UserRole } | { ok: false; status: number; error: string }> {
+  try {
+    const dbUser = await User.findOne({ firebaseUid: jwtUser.uid })
+      .select('role tokenVersion')
+      .lean();
+    if (!dbUser) {
+      return { ok: false, status: 401, error: 'Authentication invalid: account no longer exists.' };
+    }
+
+    const currentVersion = dbUser.tokenVersion ?? 0;
+    const tokenVersion = typeof jwtUser.tokenVersion === 'number' ? jwtUser.tokenVersion : 0;
+    if (tokenVersion !== currentVersion) {
+      return { ok: false, status: 401, error: 'Session expired or revoked. Please sign in again.' };
+    }
+
+    return { ok: true, role: dbUser.role === 'admin' ? 'admin' : 'student' };
+  } catch {
+    return { ok: false, status: 500, error: 'Failed to validate authentication session.' };
+  }
+}
+
 /**
  * Optional/Flexible Auth Middleware (used on quiz submission & profile reads where guest mode is allowed).
- * Verifies app JWT first, then Firebase ID token if configured, else attaches guest info.
+ * Allows guest context only when no Authorization header is sent; any invalid/revoked Bearer token returns 401.
  */
 export async function verifyAuth(
   req: AuthenticatedRequest,
@@ -46,7 +99,7 @@ export async function verifyAuth(
 ): Promise<void> {
   const authHeader = req.headers.authorization;
 
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  if (!authHeader) {
     const headerName = typeof req.headers['x-user-name'] === 'string' ? req.headers['x-user-name'].trim() : '';
     req.user = {
       uid: 'guest-player-uid',
@@ -57,42 +110,30 @@ export async function verifyAuth(
     return next();
   }
 
-  const token = authHeader.split('Bearer ')[1]?.trim();
+  if (!authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Unauthorized: Invalid authorization header format.' });
+    return;
+  }
+
+  const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
     res.status(401).json({ error: 'Unauthorized: Empty Bearer token.' });
     return;
   }
 
   const jwtUser = verifyAppToken(token);
-  if (jwtUser) {
-    req.user = jwtUser;
-    return next();
+  if (!jwtUser) {
+    res.status(401).json({ error: 'Unauthorized: Invalid or expired token.' });
+    return;
   }
 
-  const auth = getFirebaseAuth();
-  if (isFirebaseInitialized && auth) {
-    try {
-      const decodedToken = await auth.verifyIdToken(token);
-      req.user = {
-        uid: decodedToken.uid,
-        email: decodedToken.email,
-        name: decodedToken.name || decodedToken.email?.split('@')[0] || 'Scholar',
-        role: 'student',
-      };
-      return next();
-    } catch {
-      res.status(401).json({ error: 'Unauthorized: Invalid auth token.' });
-      return;
-    }
+  const resolved = await resolveActiveTokenUser(jwtUser);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
   }
 
-  // Fallback for Firebase client tokens when Admin SDK service account is not configured
-  req.user = {
-    uid: 'dev-user-uid',
-    email: 'dev@bee-pro.edu',
-    name: 'Dev Scholar',
-    role: 'student',
-  };
+  req.user = { ...jwtUser, role: resolved.role };
   return next();
 }
 
@@ -110,36 +151,26 @@ export async function requireAuth(
     return;
   }
 
-  const token = authHeader.split('Bearer ')[1]?.trim();
+  const token = authHeader.slice('Bearer '.length).trim();
   if (!token) {
     res.status(401).json({ error: 'Authentication token missing.' });
     return;
   }
 
   const jwtUser = verifyAppToken(token);
-  if (jwtUser) {
-    req.user = jwtUser;
-    return next();
+  if (!jwtUser) {
+    res.status(401).json({ error: 'Invalid or expired authentication token.' });
+    return;
   }
 
-  const auth = getFirebaseAuth();
-  if (isFirebaseInitialized && auth) {
-    try {
-      const decodedToken = await auth.verifyIdToken(token);
-      req.user = {
-        uid: decodedToken.uid,
-        email: decodedToken.email,
-        name: decodedToken.name || decodedToken.email?.split('@')[0] || 'Scholar',
-        role: 'student',
-      };
-      return next();
-    } catch {
-      res.status(401).json({ error: 'Invalid or expired token.' });
-      return;
-    }
+  const resolved = await resolveActiveTokenUser(jwtUser);
+  if (!resolved.ok) {
+    res.status(resolved.status).json({ error: resolved.error });
+    return;
   }
 
-  res.status(401).json({ error: 'Invalid or expired authentication token.' });
+  req.user = { ...jwtUser, role: resolved.role };
+  return next();
 }
 
 /**

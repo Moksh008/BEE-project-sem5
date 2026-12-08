@@ -18,6 +18,7 @@ export async function connectDB(): Promise<boolean> {
   try {
     const conn = await mongoose.connect(mongoUri, {
       serverSelectionTimeoutMS: 4000,
+      autoIndex: false,
     });
     console.log(`✅ MongoDB Atlas Connected: ${conn.connection.host}`);
     return true;

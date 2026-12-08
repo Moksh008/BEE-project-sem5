@@ -349,12 +349,13 @@ function playTimerTick(): void {
  * Concept: React Hooks (`useState`, `useEffect`, `useMemo`), Event Handling & State Machine.
  */
 export default function QuizPageContent(): React.ReactElement {
-  const { user, getAuthHeaders } = useAuth();
+  const { user, getAuthHeaders, logout } = useAuth();
   const navigate = useNavigate();
 
   // State Declarations for Form & Quiz Setup
   const [quizMode, setQuizMode] = useState<'standard' | 'ai'>('standard');
   const [playerName, setPlayerName] = useState(user?.username || 'Scholar');
+  const [submitNotice, setSubmitNotice] = useState('');
   const [category, setCategory] = useState('dsa');
   const [customTopic, setCustomTopic] = useState('');
   const [activeTopic, setActiveTopic] = useState('');
@@ -648,11 +649,12 @@ export default function QuizPageContent(): React.ReactElement {
     setIsQuizActive(false);
     window.dispatchEvent(new Event('quiz-stats-updated'));
 
-    // Sync score with backend using a fresh Firebase token (or guest handle header)
+    // Sync score with backend using JWT session token (or guest handle header)
     void (async () => {
       try {
+        setSubmitNotice('');
         const authHeaders = await getAuthHeaders();
-        await fetch(apiUrl('/api/quizzes/submit'), {
+        const response = await fetch(apiUrl('/api/quizzes/submit'), {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -669,6 +671,13 @@ export default function QuizPageContent(): React.ReactElement {
             timeSpentSeconds,
           }),
         });
+        if (response.status === 401) {
+          logout();
+          setSubmitNotice(
+            'Your session expired or was revoked. You have been signed out; sign in again to save future scores to your account, or continue in guest mode.'
+          );
+          return;
+        }
         window.dispatchEvent(new Event('quiz-stats-updated'));
       } catch {
         // safe fallback
@@ -687,6 +696,7 @@ export default function QuizPageContent(): React.ReactElement {
     category,
     leaderboard,
     getAuthHeaders,
+    logout,
     difficulty,
   ]);
 
@@ -1236,6 +1246,11 @@ export default function QuizPageContent(): React.ReactElement {
               <p className="font-sketch text-xl text-black/80 mb-6">
                 Congratulations <span className="font-bold underline">{playerName}</span>, here is your breakdown.
               </p>
+              {submitNotice && (
+                <div className="mb-6 max-w-2xl mx-auto p-4 bg-red-100 border-[2.5px] border-black shape-wobble-sm text-sm font-bold text-red-900 shadow-[2px_2px_0px_#000]">
+                  {submitNotice}
+                </div>
+              )}
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 max-w-2xl mx-auto mb-8">
                 <div className="p-4 bg-white border-[3px] border-black shape-wobble-sm shadow-[2px_2px_0px_#000]">
