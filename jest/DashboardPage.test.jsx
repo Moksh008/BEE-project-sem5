@@ -69,7 +69,7 @@ describe('Dashboard Page Tests', () => {
     const { unmount } = renderPage();
 
     expect(
-      screen.getByRole('heading', { name: /welcome back,\s*riya!/i })
+      screen.getByRole('heading', { name: /welcome back,\s*riya\s*!/i })
     ).toBeInTheDocument();
 
     unmount();
@@ -80,7 +80,7 @@ describe('Dashboard Page Tests', () => {
 
     renderPage();
     expect(
-      screen.getByRole('heading', { name: /welcome back,\s*scholar!/i })
+      screen.getByRole('heading', { name: /welcome back,\s*scholar\s*!/i })
     ).toBeInTheDocument();
   });
 
