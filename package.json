@@ -10,7 +10,9 @@
     "dev:client": "npm run dev --prefix client",
     "dev:server": "npm run dev --prefix server",
     "build:client": "npm run build --prefix client",
-    "build:server": "npm run build --prefix server"
+    "build:server": "npm run build --prefix server",
+    "test": "jest --config jest/jest.config.cjs",
+    "test:watch": "jest --watch --config jest/jest.config.cjs"
   },
   "dependencies": {
     "framer-motion": "^13.1.1",

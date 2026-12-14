@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite --force",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "jest --config ../jest/jest.config.cjs"
   },
   "dependencies": {
     "clsx": "^2.1.1",

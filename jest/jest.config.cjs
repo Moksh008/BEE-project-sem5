@@ -1,12 +1,14 @@
-
 module.exports = {
   rootDir: '..',
 
+  // Client component tests run in jsdom; server tests opt into node via a docblock.
   testEnvironment: 'jsdom',
 
   testMatch: [
     '<rootDir>/jest/**/*.test.js',
     '<rootDir>/jest/**/*.test.jsx',
+    '<rootDir>/jest/**/*.test.ts',
+    '<rootDir>/jest/**/*.test.tsx',
   ],
 
   transform: {
@@ -25,19 +27,21 @@ module.exports = {
   setupFilesAfterEnv: ['<rootDir>/jest/setup.js'],
 
   moduleNameMapper: {
-  '^@/(.*)$': '<rootDir>/client/src/$1',
+    '^@/(.*)$': '<rootDir>/client/src/$1',
 
-  '^react$': '<rootDir>/client/node_modules/react',
-  '^react/(.*)$': '<rootDir>/client/node_modules/react/$1',
+    '^react$': '<rootDir>/client/node_modules/react',
+    '^react/(.*)$': '<rootDir>/client/node_modules/react/$1',
 
-  '^react-dom$': '<rootDir>/client/node_modules/react-dom',
-  '^react-dom/(.*)$': '<rootDir>/client/node_modules/react-dom/$1',
+    '^react-dom$': '<rootDir>/client/node_modules/react-dom',
+    '^react-dom/(.*)$': '<rootDir>/client/node_modules/react-dom/$1',
 
-  '^react-router-dom$': '<rootDir>/client/node_modules/react-router-dom',
+    '^react-router-dom$': '<rootDir>/client/node_modules/react-router-dom',
 
+    // Server TypeScript files import local modules with a ".js" suffix.
+    '^(\\.{1,2}/.*)\\.js$': '$1',
 
-  '\\.(css|less|scss|sass)$': '<rootDir>/jest/styleMock.cjs',
-},
+    '\\.(css|less|scss|sass)$': '<rootDir>/jest/styleMock.cjs',
+  },
 
   clearMocks: true,
 };
