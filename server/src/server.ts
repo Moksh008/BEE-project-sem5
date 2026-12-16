@@ -34,7 +34,7 @@ connectDB().then((connected: boolean) => {
 });
 
 // Configure CORS for both local development and deployed frontend origins
-const allowedOrigins = (process.env.CLIENT_URL || '')
+const allowedOrigins = (process.env.CLIENT_URL || 'https://quiz.mokshk.tech')
   .split(',')
   .map((o) => o.trim())
   .filter(Boolean);
