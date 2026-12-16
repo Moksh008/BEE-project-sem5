@@ -16,7 +16,7 @@ services:
       - key: CLIENT_URL
         sync: false
       - key: ADMIN_EMAIL
-        sync: false
+        value: mokshkulshrestha@gmail.com
       - key: SMTP_HOST
         value: smtp.gmail.com
       - key: SMTP_PORT
