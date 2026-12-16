@@ -37,6 +37,9 @@ module.exports = {
 
     '^react-router-dom$': '<rootDir>/client/node_modules/react-router-dom',
 
+    // Server deps live in server/node_modules (server is not a root workspace).
+    '^mongoose$': '<rootDir>/server/node_modules/mongoose',
+
     // Server TypeScript files import local modules with a ".js" suffix.
     '^(\\.{1,2}/.*)\\.js$': '$1',
 
